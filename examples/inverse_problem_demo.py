@@ -4,6 +4,9 @@ import matplotlib.pyplot as plt
 from torch_friction import RateStateLayer
 import os
 
+# --- Reproducibility Fix ---
+torch.manual_seed(42)
+
 # 1. THE TEACHER (True Physics)
 # We hide the true parameters here. The AI must find them.
 true_a = 0.015

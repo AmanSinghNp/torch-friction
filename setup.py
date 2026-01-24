@@ -4,13 +4,18 @@ setup(
     name="torch-friction",
     version="0.1.0",
     description="Differentiable Rate-and-State Friction layers for PyTorch",
-    author="Your Name",  # You can add your name later
+    author="Aman Singh",
     packages=find_packages(),
     install_requires=[
-        "torch>=1.9.0",
-        "numpy>=1.19.0",
-        "matplotlib"  # Optional, but good for the examples
+        "torch>=1.9.0"
     ],
+    extras_require={
+        "dev": [
+            "numpy>=1.19.0",
+            "matplotlib",
+            "pytest"
+        ]
+    },
     classifiers=[
         "Programming Language :: Python :: 3",
         "License :: OSI Approved :: MIT License",

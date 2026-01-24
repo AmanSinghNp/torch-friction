@@ -82,8 +82,10 @@ class RateStateLayer(nn.Module):
         Internal derivative calculation (hoisted out of closure).
         d_theta / dt
         """
-        # Gradient-Safe Clamp
-        theta_safe = F.relu(theta_val) + self.EPSILON
+        # Hessian Safety: Use softplus instead of simple clamp/ReLU
+        # We use a high beta (1e9) to ensure the curve is tight enough 
+        # to respect small physical values (1e-6) without distortion.
+        theta_safe = F.softplus(theta_val, beta=1e9) + self.EPSILON
         
         if self.law == 'aging':
             # Dieterich Law: d_theta/dt = 1 - (V * theta / Dc)
@@ -91,7 +93,8 @@ class RateStateLayer(nn.Module):
         elif self.law == 'slip':
             # Ruina Slip Law: d_theta/dt = - (V * theta / Dc) * ln(V * theta / Dc)
             term = (v_val * theta_safe / Dc)
-            term = F.relu(term) + self.EPSILON
+            # Safe term for log
+            term = F.softplus(term, beta=1e9) + self.EPSILON
             return -1.0 * term * torch.log(term)
         else:
             return torch.zeros_like(theta_val)
@@ -108,13 +111,14 @@ class RateStateLayer(nn.Module):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Optimized internal forward pass logic.
-        Expects pre-calculated parameters to avoid redundant caching/softplus overhead in loops.
+        Expects pre-calculated parameters.
         """
-        # 1. Gradient-Safe Velocity
-        V = F.relu(velocity) + self.EPSILON
+        # 1. Hessian-Safe Velocity
+        # Use Softplus + Epsilon to preserve curvature near zero.
+        # Beta=1e9 ensures we don't distort velocities ~1e-6.
+        V = F.softplus(velocity, beta=1e9) + self.EPSILON
         
-        # 1.5 Stability Check (RK4 Limit) - Only run if dt is high to save overhead?
-        # For safety, we keep it. Overhead of .max() is small compared to safety.
+        # 1.5 Stability Check (RK4 Limit)
         with torch.no_grad():
             max_v = V.max()
             critical_dt = 2.0 * Dc / max_v
@@ -125,7 +129,6 @@ class RateStateLayer(nn.Module):
                               RuntimeWarning)
         
         # 2. RK4 Integration Steps
-        # We pass self.Dc explicitly to avoid self access in loop
         k1 = self._calc_derivative(state_theta, V, Dc)
         
         theta_k2 = state_theta + (k1 * dt / 2)
@@ -139,27 +142,25 @@ class RateStateLayer(nn.Module):
         
         next_theta = state_theta + (dt / 6.0) * (k1 + 2*k2 + 2*k3 + k4)
         
-        # Gradient-Safe State Update
-        next_theta = F.relu(next_theta) 
+        # Hessian-Safe State Update
+        next_theta = F.softplus(next_theta, beta=1e9) 
         
         # 3. Calculate Friction
         # Math Opt: log(V/V0) = log(V) - log(V0)
-        # Avoids div inside log
         term1 = a * (torch.log(V) - log_V0)
         
         # term2 = b * log(theta * V0 / Dc) 
-        #       = b * (log(theta) + log(V0) - log(Dc))
-        # Note: We need theta+EPSILON for log safety
+        # Note: We use softplus'd next_theta + EPSILON for safety
         theta_safe_log = torch.log(next_theta + self.EPSILON)
-        # We compute log(Dc) locally. Could pass it in too, but this is okay.
         log_Dc = torch.log(Dc) 
         
         term2 = b * (theta_safe_log + log_V0 - log_Dc)
         
         friction = self.mu0 + term1 + term2
         
-        # Friction Floor
-        friction = F.relu(friction)
+        # Friction Floor (Hessian Safe)
+        # Smoothly clamp negative friction to 0
+        friction = F.softplus(friction, beta=1e9)
         
         return friction, next_theta
 
@@ -171,7 +172,6 @@ class RateStateLayer(nn.Module):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Standard forward pass. 
-        Calculates parameters on the fly (overhead OK for single steps).
         """
         # 0. Input Checks
         if velocity.shape != state_theta.shape:
@@ -185,7 +185,7 @@ class RateStateLayer(nn.Module):
         a = self.a
         b = self.b
         Dc = self.Dc
-        log_V0 = torch.log(self.V0) # Cached buffer, but log needed
+        log_V0 = torch.log(self.V0)
         
         return self._forward_impl(velocity, state_theta, dt, a, b, Dc, log_V0)
 
@@ -196,7 +196,7 @@ class RateStateLayer(nn.Module):
         initial_state: Optional[torch.Tensor] = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Process a full time-series trajectory efficiently (Hoisted Parameters).
+        Process a full time-series trajectory efficiently.
         """
         # Ensure batch dimension
         is_1d = velocities.ndim == 1
@@ -205,16 +205,16 @@ class RateStateLayer(nn.Module):
             
         batch_size, steps = velocities.shape
         
-        # Initialize state
-        # Hoist parameters ONCE for the whole loop
+        # Hoist parameters
         a = self.a
         b = self.b
         Dc = self.Dc
         log_V0 = torch.log(self.V0)
         
         if initial_state is None:
-            # Steady state initialization: theta = Dc / V_initial
-            v_init = F.relu(velocities[:, 0]) + self.EPSILON
+            # Steady state initialization
+            # Softplus init
+            v_init = F.softplus(velocities[:, 0], beta=1e9) + self.EPSILON
             current_theta = Dc / v_init
         else:
             current_theta = initial_state
@@ -224,19 +224,14 @@ class RateStateLayer(nn.Module):
         friction_history = []
         state_history = []
         
-        # Loop through time using OPTIMIZED impl
         for t in range(steps):
             v_step = velocities[:, t]
-            
-            # Call internal impl avoiding softplus overhead
             f_step, current_theta = self._forward_impl(v_step, current_theta, dt, a, b, Dc, log_V0)
-            
             friction_history.append(f_step)
             state_history.append(current_theta)
             
-        # Stack results
-        frictions = torch.stack(friction_history, dim=1) # [Batch, Time]
-        states = torch.stack(state_history, dim=1)       # [Batch, Time]
+        frictions = torch.stack(friction_history, dim=1)
+        states = torch.stack(state_history, dim=1)
         
         if is_1d:
             frictions = frictions.squeeze(0)
