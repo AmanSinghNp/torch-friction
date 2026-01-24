@@ -8,7 +8,7 @@ class TestRateState(unittest.TestCase):
         # Use Double precision for verification
         torch.set_default_dtype(torch.float64)
         self.dt = 0.1
-        self.steps = 50000 
+        self.steps = 100000 
         self.jump_step = 200
         
     def tearDown(self):

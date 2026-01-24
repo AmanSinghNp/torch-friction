@@ -2,9 +2,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import math
+import warnings
 from typing import Tuple, Optional, Union
 
 class RateStateLayer(nn.Module):
+    # Class-level constant for numerical stability
+    EPSILON = 1e-12
+
     def __init__(
         self, 
         mu0: float = 0.6, 
@@ -31,15 +35,27 @@ class RateStateLayer(nn.Module):
             raise ValueError(f"Unknown friction law: {law}. Supported: 'aging', 'slip'")
         self.law = law
         
-        self.mu0 = nn.Parameter(torch.tensor(mu0))
+        self.mu0 = nn.Parameter(torch.as_tensor(mu0, dtype=torch.float32))
         
-        # We use internal unconstrained parameters and apply softplus to enforce positivity
-        def inv_softplus(x):
-            return math.log(math.exp(x) - 1.0)
+        # Helper to safely initialize softplus parameters from float or tensor inputs
+        # Initialization: inv_softplus(y) = ln(exp(y) - 1)
+        def robust_inv_softplus(x):
+            if isinstance(x, torch.Tensor):
+                x_val = x.item()
+            else:
+                x_val = float(x)
             
-        self._a = nn.Parameter(torch.tensor(inv_softplus(a)))
-        self._b = nn.Parameter(torch.tensor(inv_softplus(b)))
-        self._Dc = nn.Parameter(torch.tensor(inv_softplus(Dc)))
+            # Avoid domain error if user passes <= 0
+            if x_val <= 0:
+                raise ValueError(f"Initial parameter must be positive for softplus, got {x_val}")
+                
+            # Use math.exp for scalar initialization (safe due to softplus domain)
+            # For extremely large values, we could use a linear approximation, but friction params are small.
+            return math.log(math.exp(x_val) - 1.0)
+            
+        self._a = nn.Parameter(torch.tensor(robust_inv_softplus(a)))
+        self._b = nn.Parameter(torch.tensor(robust_inv_softplus(b)))
+        self._Dc = nn.Parameter(torch.tensor(robust_inv_softplus(Dc)))
         
         # V0 is usually fixed, not learned
         self.register_buffer('V0', torch.tensor(V0))
@@ -56,6 +72,14 @@ class RateStateLayer(nn.Module):
     def Dc(self) -> torch.Tensor:
         return F.softplus(self._Dc)
 
+    def extra_repr(self) -> str:
+        """String representation of physical parameters."""
+        return (f"law='{self.law}', "
+                f"a={self.a.item():.4f}, "
+                f"b={self.b.item():.4f}, "
+                f"Dc={self.Dc.item():.4f}, "
+                f"mu0={self.mu0.item():.2f}")
+
     def forward(
         self, 
         velocity: torch.Tensor, 
@@ -64,65 +88,65 @@ class RateStateLayer(nn.Module):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Forward pass with RK4 Integration for stability.
-        
-        Args:
-            velocity (Tensor): The slip rate V (m/s).
-            state_theta (Tensor): The previous state variable theta (s).
-            dt (float): The time step size (s).
-            
-        Returns:
-            friction (Tensor): Calculated friction coefficient.
-            next_theta (Tensor): Updated state variable.
         """
+        # 0. Broadcasting Check
+        if velocity.shape != state_theta.shape:
+             raise RuntimeError(f"Shape mismatch: velocity {velocity.shape} vs state {state_theta.shape}. "
+                                "They must match for element-wise physics evolution.")
+
         # Get positive physical parameters
         a = self.a
         b = self.b
         Dc = self.Dc
 
         # 1. Safety Clamp
-        V = torch.clamp(velocity, min=1e-12)
+        V = torch.clamp(velocity, min=self.EPSILON)
+        
+        # 1.5 Stability Check (RK4 Limit)
+        # Critical time step constraint: dt < 2 * Dc / V
+        # We check roughly against the max Velocity in this batch
+        with torch.no_grad():
+            max_v = V.max()
+            critical_dt = 2.0 * Dc / max_v
+            if dt > critical_dt:
+                warnings.warn(f"RK4 Instability Risk: dt={dt} > {critical_dt.item():.4e} "
+                              f"(2*Dc/V_max). Simulation may explode or produce NaNs.", 
+                              RuntimeWarning)
         
         # 2. Define the Differential Equation (d_theta / dt)
         def get_derivative(theta_val, v_val):
             # Safe clamping for internal log calculations
-            theta_val = torch.clamp(theta_val, min=1e-12)
+            theta_val = torch.clamp(theta_val, min=self.EPSILON)
             
             if self.law == 'aging':
                 # Dieterich Law: d_theta/dt = 1 - (V * theta / Dc)
                 return 1.0 - (v_val * theta_val / Dc)
             elif self.law == 'slip':
                 # Ruina Slip Law: d_theta/dt = - (V * theta / Dc) * ln(V * theta / Dc)
-                # Note: This law evolves ONLY when V > 0.
                 term = (v_val * theta_val / Dc)
-                # prevent log(0) or negative
-                term = torch.clamp(term, min=1e-12) 
+                term = torch.clamp(term, min=self.EPSILON) 
                 return -1.0 * term * torch.log(term)
             else:
                 return 0.0
 
         # 3. RK4 Integration Steps
-        # k1: Slope at the beginning
         k1 = get_derivative(state_theta, V)
         
-        # k2: Slope at the midpoint (using k1)
         theta_k2 = state_theta + (k1 * dt / 2)
         k2 = get_derivative(theta_k2, V)
         
-        # k3: Slope at the midpoint (using k2)
         theta_k3 = state_theta + (k2 * dt / 2)
         k3 = get_derivative(theta_k3, V)
         
-        # k4: Slope at the end
         theta_k4 = state_theta + (k3 * dt)
         k4 = get_derivative(theta_k4, V)
         
-        # Combine weighted average of slopes
         next_theta = state_theta + (dt / 6.0) * (k1 + 2*k2 + 2*k3 + k4)
         
         # Safety Clamp (Crucial for log stability)
-        next_theta = torch.clamp(next_theta, min=1e-12)
+        next_theta = torch.clamp(next_theta, min=self.EPSILON)
         
-        # 4. Calculate Friction (Constitutive Law) - Same for both laws
+        # 4. Calculate Friction
         term1 = a * torch.log(V / self.V0)
         term2 = b * torch.log(next_theta * self.V0 / Dc)
         friction = self.mu0 + term1 + term2
@@ -137,15 +161,6 @@ class RateStateLayer(nn.Module):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Process a full time-series trajectory efficiently.
-        
-        Args:
-            velocities (Tensor): Shape [Batch, Time] or [Time].
-            dt (float): Time step in seconds.
-            initial_state (Tensor, optional): Initial theta state. Defaults to steady state.
-            
-        Returns:
-            frictions (Tensor): History of friction, same shape as velocities.
-            states (Tensor): History of state theta, same shape as velocities.
         """
         # Ensure batch dimension
         is_1d = velocities.ndim == 1
@@ -157,8 +172,7 @@ class RateStateLayer(nn.Module):
         # Initialize state
         if initial_state is None:
             # Steady state initialization: theta = Dc / V_initial
-            # We use the first velocity point. Clamp to avoid division by zero.
-            v_init = torch.clamp(velocities[:, 0], min=1e-12)
+            v_init = torch.clamp(velocities[:, 0], min=self.EPSILON)
             current_theta = self.Dc / v_init
         else:
             current_theta = initial_state
