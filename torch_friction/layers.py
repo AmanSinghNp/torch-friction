@@ -35,30 +35,27 @@ class RateStateLayer(nn.Module):
             raise ValueError(f"Unknown friction law: {law}. Supported: 'aging', 'slip'")
         self.law = law
         
+        # Micro-Opt: Use as_tensor to avoid unnecessary copies and preserve device
         self.mu0 = nn.Parameter(torch.as_tensor(mu0, dtype=torch.float32))
         
-        # Helper to safely initialize softplus parameters from float or tensor inputs
-        # Initialization: inv_softplus(y) = ln(exp(y) - 1)
+        # Helper to safely initialize softplus parameters
         def robust_inv_softplus(x):
             if isinstance(x, torch.Tensor):
                 x_val = x.item()
             else:
                 x_val = float(x)
             
-            # Avoid domain error if user passes <= 0
             if x_val <= 0:
                 raise ValueError(f"Initial parameter must be positive for softplus, got {x_val}")
-                
-            # Use math.exp for scalar initialization (safe due to softplus domain)
-            # For extremely large values, we could use a linear approximation, but friction params are small.
+            
             return math.log(math.exp(x_val) - 1.0)
             
-        self._a = nn.Parameter(torch.tensor(robust_inv_softplus(a)))
-        self._b = nn.Parameter(torch.tensor(robust_inv_softplus(b)))
-        self._Dc = nn.Parameter(torch.tensor(robust_inv_softplus(Dc)))
+        self._a = nn.Parameter(torch.as_tensor(robust_inv_softplus(a)))
+        self._b = nn.Parameter(torch.as_tensor(robust_inv_softplus(b)))
+        self._Dc = nn.Parameter(torch.as_tensor(robust_inv_softplus(Dc)))
         
         # V0 is usually fixed, not learned
-        self.register_buffer('V0', torch.tensor(V0))
+        self.register_buffer('V0', torch.as_tensor(V0))
 
     @property
     def a(self) -> torch.Tensor:
@@ -89,42 +86,52 @@ class RateStateLayer(nn.Module):
         """
         Forward pass with RK4 Integration for stability.
         """
-        # 0. Broadcasting Check
+        # 0. Input Checks
         if velocity.shape != state_theta.shape:
              raise RuntimeError(f"Shape mismatch: velocity {velocity.shape} vs state {state_theta.shape}. "
                                 "They must match for element-wise physics evolution.")
+
+        # Ensure dt is scalar-likes handled correctly or matches batch
+        if isinstance(dt, torch.Tensor) and dt.ndim > 0:
+            if dt.shape != velocity.shape:
+                 raise RuntimeError(f"Shape mismatch: dt {dt.shape} must match velocity {velocity.shape} or be scalar.")
 
         # Get positive physical parameters
         a = self.a
         b = self.b
         Dc = self.Dc
 
-        # 1. Safety Clamp
-        V = torch.clamp(velocity, min=self.EPSILON)
+        # 1. Gradient-Safe Velocity
+        # Use ReLU + Epsilon to preserve gradients for 0 < V < Epsilon
+        V = F.relu(velocity) + self.EPSILON
         
         # 1.5 Stability Check (RK4 Limit)
         # Critical time step constraint: dt < 2 * Dc / V
-        # We check roughly against the max Velocity in this batch
         with torch.no_grad():
             max_v = V.max()
             critical_dt = 2.0 * Dc / max_v
-            if dt > critical_dt:
-                warnings.warn(f"RK4 Instability Risk: dt={dt} > {critical_dt.item():.4e} "
+            # Handle Tensor dt vs float dt for comparison
+            dt_val = dt.max().item() if isinstance(dt, torch.Tensor) else dt
+            if dt_val > critical_dt:
+                warnings.warn(f"RK4 Instability Risk: dt={dt_val:.2e} > {critical_dt.item():.4e} "
                               f"(2*Dc/V_max). Simulation may explode or produce NaNs.", 
                               RuntimeWarning)
         
         # 2. Define the Differential Equation (d_theta / dt)
         def get_derivative(theta_val, v_val):
-            # Safe clamping for internal log calculations
-            theta_val = torch.clamp(theta_val, min=self.EPSILON)
+            # Gradient-Safe Clamp: 
+            # We want theta to be positive. Use ReLU + Epsilon for derivative calc usage?
+            # Ideally theta should physically stay positive. 
+            # For derivative check, we ensure it doesn't blow up log terms if we used them.
+            theta_safe = F.relu(theta_val) + self.EPSILON
             
             if self.law == 'aging':
                 # Dieterich Law: d_theta/dt = 1 - (V * theta / Dc)
-                return 1.0 - (v_val * theta_val / Dc)
+                return 1.0 - (v_val * theta_safe / Dc)
             elif self.law == 'slip':
                 # Ruina Slip Law: d_theta/dt = - (V * theta / Dc) * ln(V * theta / Dc)
-                term = (v_val * theta_val / Dc)
-                term = torch.clamp(term, min=self.EPSILON) 
+                term = (v_val * theta_safe / Dc)
+                term = F.relu(term) + self.EPSILON
                 return -1.0 * term * torch.log(term)
             else:
                 return 0.0
@@ -143,13 +150,24 @@ class RateStateLayer(nn.Module):
         
         next_theta = state_theta + (dt / 6.0) * (k1 + 2*k2 + 2*k3 + k4)
         
-        # Safety Clamp (Crucial for log stability)
-        next_theta = torch.clamp(next_theta, min=self.EPSILON)
+        # Gradient-Safe State Update:
+        # Don't hard clamp to EPSILON (kills grad). 
+        # But we need positive state for next step's log.
+        # We allow it to be 0 (via ReLU) and add EPSILON locally in log.
+        # However, we must return next_theta for the recursion. 
+        # If we return <0, the next step might fail.
+        # Solution: Return ReLU(next_theta) to allow 0 but not negative.
+        # This keeps gradients for >0. Dead zone <0 is acceptable as physical impossibility.
+        next_theta = F.relu(next_theta) 
         
         # 4. Calculate Friction
+        # Use Epsilon inside log to preserve gradients for V or theta near 0
         term1 = a * torch.log(V / self.V0)
-        term2 = b * torch.log(next_theta * self.V0 / Dc)
+        term2 = b * torch.log((next_theta + self.EPSILON) * self.V0 / Dc)
         friction = self.mu0 + term1 + term2
+        
+        # Friction Floor: Physics forbids negative friction
+        friction = F.relu(friction)
         
         return friction, next_theta
 
@@ -172,7 +190,7 @@ class RateStateLayer(nn.Module):
         # Initialize state
         if initial_state is None:
             # Steady state initialization: theta = Dc / V_initial
-            v_init = torch.clamp(velocities[:, 0], min=self.EPSILON)
+            v_init = F.relu(velocities[:, 0]) + self.EPSILON
             current_theta = self.Dc / v_init
         else:
             current_theta = initial_state
