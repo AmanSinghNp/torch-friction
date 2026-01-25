@@ -98,7 +98,23 @@ python -m unittest discover tests
 
 Or run specific test files:
 ```bash
-python -m unittest tests/test_core.py
-python -m unittest tests/test_verification.py
 python -m unittest tests/test_edge_cases.py
 ```
+
+## Citation
+
+If you use this library in your research, please cite:
+
+```bibtex
+@software{torch_friction_2026,
+  author       = {Aman},
+  title        = {AmanSinghNp/torch-friction: v0.1.0 - Initial Release of torch-friction},
+  year         = {2026},
+  publisher    = {Zenodo},
+  version      = {v0.1.0},
+  doi          = {10.5281/zenodo.18366445},
+  url          = {https://doi.org/10.5281/zenodo.18366445}
+}
+```
+
+Aman. (2026). AmanSinghNp/torch-friction: v0.1.0 - Initial Release of torch-friction (v0.1.0). Zenodo. https://doi.org/10.5281/zenodo.18366445
