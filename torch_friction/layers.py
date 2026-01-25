@@ -3,12 +3,16 @@ import torch.nn as nn
 import torch.nn.functional as F
 import math
 import warnings
-from typing import Tuple, Optional, Union
+from typing import Tuple, Optional, Union, List
+from .laws import DieterichLaw, RuinaLaw
+from .utils import soft_clamp, robust_inv_softplus
 
-class RateStateLayer(nn.Module):
-    # Class-level constant for numerical stability
-    EPSILON = 1e-12
+# -----------------------------------------------------------------------------
+# Phase 1: Numerical Fortification Utils
+# -----------------------------------------------------------------------------
+# Moved to unique utils.py file
 
+class FrictionLayer(nn.Module):
     def __init__(
         self, 
         mu0: float = 0.6, 
@@ -16,225 +20,351 @@ class RateStateLayer(nn.Module):
         b: float = 0.02, 
         Dc: float = 0.01, 
         V0: float = 1e-6,
-        law: str = 'aging'
+        law: str = 'aging',
+        seed: Optional[int] = None
     ):
-        """
-        Initializes the Rate-and-State Friction Layer.
-        
-        Args:
-            mu0 (float): Reference friction coefficient.
-            a (float): Direct effect parameter (empirical).
-            b (float): Evolution effect parameter (empirical).
-            Dc (float): Critical slip distance (meters).
-            V0 (float): Reference velocity (m/s).
-            law (str): State evolution law. 'aging' (Dieterich) or 'slip' (Ruina).
-        """
         super().__init__()
         
-        if law not in ['aging', 'slip']:
-            raise ValueError(f"Unknown friction law: {law}. Supported: 'aging', 'slip'")
-        self.law = law
+        # ---------------------------------------------------------------------
+        # Phase 1.1: Enforce Double Precision
+        # ---------------------------------------------------------------------
+        # We handle this by casting parameters to float64 by default, but allow flexible dtype later.
+        # Original strict enforcement removed to allow float32 if desired.
+
         
-        # Micro-Opt: Use as_tensor to avoid unnecessary copies and preserve device
-        self.mu0 = nn.Parameter(torch.as_tensor(mu0, dtype=torch.float32))
+        # ---------------------------------------------------------------------
+        # Phase 4.2: Deterministic Initialization
+        # ---------------------------------------------------------------------
+        if seed is not None:
+            torch.manual_seed(seed)
+            # For specific parameter initialization if random, use generator. 
+            # Here params are scalars, but good practice.
         
-        # Helper to safely initialize softplus parameters
-        def robust_inv_softplus(x):
-            if isinstance(x, torch.Tensor):
-                x_val = x.item()
-            else:
-                x_val = float(x)
-            
-            if x_val <= 0:
-                raise ValueError(f"Initial parameter must be positive for softplus, got {x_val}")
-            
-            return math.log(math.exp(x_val) - 1.0)
-            
-        self._a = nn.Parameter(torch.as_tensor(robust_inv_softplus(a)))
-        self._b = nn.Parameter(torch.as_tensor(robust_inv_softplus(b)))
-        self._Dc = nn.Parameter(torch.as_tensor(robust_inv_softplus(Dc)))
+        self.law_name = law
         
-        # V0 is usually fixed, not learned
-        self.register_buffer('V0', torch.as_tensor(V0))
-
-    @property
-    def a(self) -> torch.Tensor:
-        return F.softplus(self._a)
-
-    @property
-    def b(self) -> torch.Tensor:
-        return F.softplus(self._b)
-
-    @property
-    def Dc(self) -> torch.Tensor:
-        return F.softplus(self._Dc)
-
-    def extra_repr(self) -> str:
-        """String representation of physical parameters."""
-        return (f"law='{self.law}', "
-                f"a={self.a.item():.4f}, "
-                f"b={self.b.item():.4f}, "
-                f"Dc={self.Dc.item():.4f}, "
-                f"mu0={self.mu0.item():.2f}")
-
-    def _calc_derivative(self, theta_val: torch.Tensor, v_val: torch.Tensor, Dc: torch.Tensor) -> torch.Tensor:
-        """
-        Internal derivative calculation (hoisted out of closure).
-        d_theta / dt
-        """
-        # Hessian Safety: Use softplus instead of simple clamp/ReLU
-        # We use a high beta (1e9) to ensure the curve is tight enough 
-        # to respect small physical values (1e-6) without distortion.
-        theta_safe = F.softplus(theta_val, beta=1e9) + self.EPSILON
-        
-        if self.law == 'aging':
-            # Dieterich Law: d_theta/dt = 1 - (V * theta / Dc)
-            return 1.0 - (v_val * theta_safe / Dc)
-        elif self.law == 'slip':
-            # Ruina Slip Law: d_theta/dt = - (V * theta / Dc) * ln(V * theta / Dc)
-            term = (v_val * theta_safe / Dc)
-            # Safe term for log
-            term = F.softplus(term, beta=1e9) + self.EPSILON
-            return -1.0 * term * torch.log(term)
+        # Physics Logic
+        if law == 'aging':
+            self.physics = DieterichLaw()
+        elif law == 'slip':
+            self.physics = RuinaLaw()
         else:
-            return torch.zeros_like(theta_val)
+            raise ValueError(f"Unknown law: {law}")
+            
+        # Parameters (enforced float64)
+        # Using softplus inverse for initialization to ensure positive start if we were training from scratch,
+        # but here we just take the values. We will constrain them in property accessors.
 
-    def _forward_impl(
-        self,
-        velocity: torch.Tensor,
-        state_theta: torch.Tensor,
-        dt: Union[float, torch.Tensor],
-        a: torch.Tensor,
-        b: torch.Tensor,
-        Dc: torch.Tensor,
-        log_V0: torch.Tensor
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        Optimized internal forward pass logic.
-        Expects pre-calculated parameters.
-        """
-        # 1. Hessian-Safe Velocity
-        # Use Softplus + Epsilon to preserve curvature near zero.
-        # Beta=1e9 ensures we don't distort velocities ~1e-6.
-        V = F.softplus(velocity, beta=1e9) + self.EPSILON
+        # Store as constraints? Typically we want a, b, Dc > 0.
+        # We default to float64 for precision but allow Autocast/Float model behavior if user calls .float()
+        # To do this, we just use the python floats for now, they become parameters.
+        # If we want default double, we can cast them here.
+        self._a = nn.Parameter(torch.tensor(robust_inv_softplus(a), dtype=torch.float64))
+        self._b = nn.Parameter(torch.tensor(robust_inv_softplus(b), dtype=torch.float64))
+        self._Dc = nn.Parameter(torch.tensor(robust_inv_softplus(Dc), dtype=torch.float64))
+        self.mu0 = nn.Parameter(torch.tensor(mu0, dtype=torch.float64))
         
-        # 1.5 Stability Check (RK4 Limit)
-        with torch.no_grad():
-            max_v = V.max()
-            critical_dt = 2.0 * Dc / max_v
-            dt_val = dt.max().item() if isinstance(dt, torch.Tensor) else dt
-            if dt_val > critical_dt:
-                warnings.warn(f"RK4 Instability Risk: dt={dt_val:.2e} > {critical_dt.item():.4e} "
-                              f"(2*Dc/V_max). Simulation may explode.", 
-                              RuntimeWarning)
+        self.register_buffer('V0', torch.tensor(V0, dtype=torch.float64), persistent=False)
         
-        # 2. RK4 Integration Steps
-        k1 = self._calc_derivative(state_theta, V, Dc)
-        
-        theta_k2 = state_theta + (k1 * dt / 2)
-        k2 = self._calc_derivative(theta_k2, V, Dc)
-        
-        theta_k3 = state_theta + (k2 * dt / 2)
-        k3 = self._calc_derivative(theta_k3, V, Dc)
-        
-        theta_k4 = state_theta + (k3 * dt)
-        k4 = self._calc_derivative(theta_k4, V, Dc)
-        
-        next_theta = state_theta + (dt / 6.0) * (k1 + 2*k2 + 2*k3 + k4)
-        
-        # Hessian-Safe State Update
-        next_theta = F.softplus(next_theta, beta=1e9) 
-        
-        # 3. Calculate Friction
-        # Math Opt: log(V/V0) = log(V) - log(V0)
-        term1 = a * (torch.log(V) - log_V0)
-        
-        # term2 = b * log(theta * V0 / Dc) 
-        # Note: We use softplus'd next_theta + EPSILON for safety
-        theta_safe_log = torch.log(next_theta + self.EPSILON)
-        log_Dc = torch.log(Dc) 
-        
-        term2 = b * (theta_safe_log + log_V0 - log_Dc)
-        
-        friction = self.mu0 + term1 + term2
-        
-        # Friction Floor (Hessian Safe)
-        # Smoothly clamp negative friction to 0
-        friction = F.softplus(friction, beta=1e9)
-        
-        return friction, next_theta
+    @property
+    def a(self): return F.softplus(self._a)
+    
+    @property
+    def b(self): return F.softplus(self._b)
+    
+    @property
+    def Dc(self): return F.softplus(self._Dc)
 
     def forward(
         self, 
         velocity: torch.Tensor, 
-        state_theta: torch.Tensor, 
-        dt: float
+        state: torch.Tensor, 
+        dt: Union[float, torch.Tensor]
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Standard forward pass. 
-        """
-        # 0. Input Checks
-        if velocity.shape != state_theta.shape:
-             raise RuntimeError(f"Shape mismatch: velocity {velocity.shape} vs state {state_theta.shape}.")
-
-        if isinstance(dt, torch.Tensor) and dt.ndim > 0:
-            if dt.shape != velocity.shape:
-                 raise RuntimeError(f"Shape mismatch: dt {dt.shape} must match velocity {velocity.shape}.")
-
-        # Prepare parameters
-        a = self.a
-        b = self.b
-        Dc = self.Dc
-        log_V0 = torch.log(self.V0)
+        Forward pass for Rate-and-State friction.
         
-        return self._forward_impl(velocity, state_theta, dt, a, b, Dc, log_V0)
+        Args:
+            velocity: Sliding velocity (m/s). Shape: [B] or [1] for batch size B.
+            state: State variable theta (seconds). Shape: [B] or [1], must match velocity batch dimension.
+            dt: Time step (seconds). Must be positive. All units must be consistent (e.g. SI).
+        
+        Returns:
+            Tuple of (friction, next_state) tensors with same batch dimension as inputs.
+        """
+        
+        # Validate dt
+        dt_val = dt.item() if isinstance(dt, torch.Tensor) else dt
+        if dt_val <= 0:
+            raise ValueError(f"Time step dt must be positive, got {dt_val}")
+        
+        # ---------------------------------------------------------------------
+        # Phase 1.1: Enforce Input Precision
+        # ---------------------------------------------------------------------
+        # Respect the model's current precision state.
+        target_dtype = self.mu0.dtype
+        target_device = self.mu0.device
+        velocity = velocity.to(dtype=target_dtype, device=target_device)
+        state = state.to(dtype=target_dtype, device=target_device)
+        
+        # Validate batch dimensions match
+        if velocity.shape != state.shape:
+            raise ValueError(f"Velocity and state must have matching shapes. Got velocity: {velocity.shape}, state: {state.shape}")
+        
+        # ---------------------------------------------------------------------
+        # Phase 4.1: Input Guards
+        # ---------------------------------------------------------------------
+        if (velocity < 0).any():
+             # In physical reality V must be positive for log(V). 
+             # We can soft_clamp it, or error. Plan says Raise ValueError.
+             raise ValueError("Physics violation: Negative velocity detected.")
+        
+        # Optional: Warn about negative state (soft_clamp handles it, but explicit is clearer)
+        if (state < 0).any():
+            warnings.warn(
+                "Negative state values detected. These will be clamped to positive values via soft_clamp.",
+                stacklevel=2
+            )
+        
+        # ---------------------------------------------------------------------
+        # Phase 1.3: Adaptive Stability Checks (CFL Condition)
+        # ---------------------------------------------------------------------
+        # critical_time = Dc / (velocity.max() + 1e-9) # User suggested
+        # Actually for RK4 it's often stricter. User said: 
+        # critical_time = self.Dc / (velocity.max() + 1e-9)
+        # if dt > critical_time * 0.5: warn...
+        
+        Dc_val = self.Dc
+        
+        with torch.no_grad():
+            v_max = velocity.max()
+            critical_time = Dc_val / (v_max + 1e-9)
+            critical_dt = critical_time * 0.5
+            dt_val = torch.tensor(dt, dtype=self.mu0.dtype) # Ensure dt is a tensor for comparison
+            if dt_val > critical_dt:
+                warnings.warn(
+                    f"RK4 Instability Risk: dt={dt_val.item()} > {critical_dt.item()}",
+                    stacklevel=2
+                )
 
+        # ---------------------------------------------------------------------
+        # Integration (RK4)
+        # ---------------------------------------------------------------------
+        # V must be positive for log law in friction, and usually for evolution
+        # Use soft_clamp for safety/smoothness as Phase 1.2
+        V = soft_clamp(velocity)
+        theta = soft_clamp(state)
+        
+        # Ensure dt is float for physics signature consistency
+        dt_float = float(dt) if not isinstance(dt, torch.Tensor) else dt.item()
+
+        # Step
+        next_theta = self.rk4_step(0.0, theta, V, dt_float, Dc_val)
+        
+        # Friction Check
+        # mu = mu0 + a ln(V/V0) + b ln(theta * V0 / Dc)
+        # Safe logs
+        V_safe = soft_clamp(V)
+        theta_safe = soft_clamp(next_theta)
+        
+        term1 = self.a * torch.log(V_safe / self.V0)
+        term2 = self.b * torch.log(theta_safe * self.V0 / Dc_val)
+        
+        friction = self.mu0 + term1 + term2
+        
+        return friction, next_theta
+
+    def rk4_step(self, t: float, theta: torch.Tensor, v: torch.Tensor, dt: float, Dc: torch.Tensor) -> torch.Tensor:
+        """
+        Perform a single Runge-Kutta 4 (RK4) integration step for state evolution.
+        
+        RK4 is a fourth-order numerical integration method that provides good accuracy
+        and stability for solving the ODE: dtheta/dt = f(t, theta, v, Dc)
+        
+        Args:
+            t: Current time (not used in rate-and-state laws, but kept for ODE interface).
+            theta: Current state variable theta (seconds). Shape: [B] for batch size B.
+            v: Current velocity (m/s). Shape: [B], must match theta batch dimension.
+            dt: Time step (seconds). Must be positive.
+            Dc: Characteristic slip distance (m). Shape: scalar or [B].
+        
+        Returns:
+            Next state variable theta after one RK4 step. Shape: [B], same as input theta.
+        
+        Algorithm:
+            1. k1 = f(t, theta, v, Dc)                    # Evaluate at current point
+            2. k2 = f(t + dt/2, theta + k1*dt/2, v, Dc)   # Evaluate at midpoint using k1
+            3. k3 = f(t + dt/2, theta + k2*dt/2, v, Dc)   # Evaluate at midpoint using k2
+            4. k4 = f(t + dt, theta + k3*dt, v, Dc)       # Evaluate at endpoint using k3
+            5. theta_new = theta + (dt/6) * (k1 + 2*k2 + 2*k3 + k4)  # Weighted average
+        """
+        k1 = self.physics(t, theta, v, Dc)
+        
+        k2 = self.physics(t + dt/2, theta + k1*dt/2, v, Dc)
+        k3 = self.physics(t + dt/2, theta + k2*dt/2, v, Dc)
+        k4 = self.physics(t + dt, theta + k3*dt, v, Dc)
+        
+        return theta + (dt/6.0)*(k1 + 2*k2 + 2*k3 + k4)
+
+    # -------------------------------------------------------------------------
+    # Phase 3: Performance & Scale
+    # -------------------------------------------------------------------------
     def forward_trajectory(
         self, 
-        velocities: torch.Tensor, 
-        dt: float, 
+        velocity_sequence: torch.Tensor, 
+        dt: Union[float, torch.Tensor],
         initial_state: Optional[torch.Tensor] = None
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
-        Process a full time-series trajectory efficiently.
-        """
-        # Ensure batch dimension
-        is_1d = velocities.ndim == 1
-        if is_1d:
-            velocities = velocities.unsqueeze(0) # [1, Time]
-            
-        batch_size, steps = velocities.shape
+        Unrolls the solver over the time dimension efficiently.
         
-        # Hoist parameters
+        Args:
+            velocity_sequence: Tensor of shape (Batch, Time). Batch-first is enforced.
+            dt: Time step (seconds). Must be positive.
+            initial_state: Optional starting state (seconds). 
+                - If scalar: broadcast to all batch elements
+                - If 1D with length 1: broadcast to all batch elements
+                - If 1D with length matching batch size: used as-is
+                - Otherwise: raises ValueError
+
+        Returns:
+            Tuple of (frictions, states) tensors of shape (Batch, Time).
+
+        Note: If initial_state is None, this assumes Steady State Initialization
+        (theta = Dc / V_init), putting the system in equilibrium at t=0.
+        """
+        # Validate dt
+        dt_val = dt.item() if isinstance(dt, torch.Tensor) else dt
+        if dt_val <= 0:
+            raise ValueError(f"Time step dt must be positive, got {dt_val}")
+        
+        # Type enforcement - Respect layer dtype and device
+        target_dtype = self.mu0.dtype
+        target_device = self.mu0.device
+        velocity_sequence = velocity_sequence.to(dtype=target_dtype, device=target_device)
+        if initial_state is not None:
+            initial_state = initial_state.to(dtype=target_dtype, device=target_device)
+            
+        # Forensic Polish: Handle 1D input
+        is_1d_input = velocity_sequence.ndim == 1
+        if is_1d_input:
+            velocity_sequence = velocity_sequence.unsqueeze(0)
+            
+        # Atomic Polish #2: Handle empty sequence
+        steps = velocity_sequence.shape[1]
+        if steps == 0:
+            if is_1d_input:
+                return torch.empty(0, dtype=target_dtype, device=velocity_sequence.device), torch.empty(0, dtype=target_dtype, device=velocity_sequence.device)
+            return torch.empty_like(velocity_sequence), torch.empty_like(velocity_sequence)
+        
+        # Pre-allocate outputs (Zero-Copy Optimization)
+        batch_size = velocity_sequence.shape[0]
+        device = velocity_sequence.device
+        
+        # Shape: [Batch, Time]
+        frictions = torch.empty((batch_size, steps), dtype=target_dtype, device=device)
+        states = torch.empty((batch_size, steps), dtype=target_dtype, device=device)
+        
+        # Steady state initialization if None
+        Dc = self.Dc
+        if initial_state is None:
+            # v_init = velocity_sequence[:, 0]
+            v_init = velocity_sequence[:, 0]
+            v_init_safe = soft_clamp(v_init)
+            current_state = Dc / v_init_safe
+        else:
+            # Validate initial_state shape
+            batch_size = velocity_sequence.shape[0]
+            if initial_state.ndim == 0:
+                # Scalar: broadcast to all batch elements
+                if batch_size > 1:
+                    current_state = initial_state.expand(batch_size)
+                else:
+                    current_state = initial_state
+            elif initial_state.ndim == 1:
+                if initial_state.shape[0] == 1:
+                    # 1D with length 1: broadcast to all batch elements
+                    if batch_size > 1:
+                        current_state = initial_state.expand(batch_size)
+                    else:
+                        current_state = initial_state
+                elif initial_state.shape[0] == batch_size:
+                    # 1D with length matching batch: use as-is
+                    current_state = initial_state
+                else:
+                    raise ValueError(
+                        f"initial_state shape mismatch. Expected scalar, [1], or [{batch_size}], "
+                        f"got shape {initial_state.shape}"
+                    )
+            else:
+                raise ValueError(
+                    f"initial_state must be scalar or 1D tensor, got shape {initial_state.shape}"
+                )
+            
         a = self.a
         b = self.b
-        Dc = self.Dc
-        log_V0 = torch.log(self.V0)
+        mu0 = self.mu0
+        V0 = self.V0
         
-        if initial_state is None:
-            # Steady state initialization
-            # Softplus init
-            v_init = F.softplus(velocities[:, 0], beta=1e9) + self.EPSILON
-            current_theta = Dc / v_init
-        else:
-            current_theta = initial_state
-            if current_theta.ndim == 0:
-                current_theta = current_theta.expand(batch_size)
-                
-        friction_history = []
-        state_history = []
-        
-        for t in range(steps):
-            v_step = velocities[:, t]
-            f_step, current_theta = self._forward_impl(v_step, current_theta, dt, a, b, Dc, log_V0)
-            friction_history.append(f_step)
-            state_history.append(current_theta)
+        dt_float = float(dt) if not isinstance(dt, torch.Tensor) else dt.item()
+
+        # Loop
+        for t_idx in range(steps):
+            v = velocity_sequence[:, t_idx]
             
-        frictions = torch.stack(friction_history, dim=1)
-        states = torch.stack(state_history, dim=1)
+            v_safe = soft_clamp(v)
+            theta_safe = soft_clamp(current_state)
+            
+            # RK4
+            next_state = self.rk4_step(0.0, theta_safe, v_safe, dt_float, Dc)
+            
+            # Friction (using next_state as per legacy implementation logic)
+            theta_next_safe = soft_clamp(next_state)
+            term1 = a * torch.log(v_safe / V0)
+            term2 = b * torch.log(theta_next_safe * V0 / Dc)
+            f_val = mu0 + term1 + term2
+            
+            # Direct assignment (No cat/stack overhead)
+            frictions[:, t_idx] = f_val
+            states[:, t_idx] = next_state
+            
+            current_state = next_state
+            
         
-        if is_1d:
+        if is_1d_input:
             frictions = frictions.squeeze(0)
             states = states.squeeze(0)
             
         return frictions, states
+
+    def extra_repr(self) -> str:
+        """String representation of physical parameters."""
+        return (f"law='{self.law_name}', "
+                f"a={self.a.item():.4g}, b={self.b.item():.4g}, "
+                f"Dc={self.Dc.item():.4g}, mu0={self.mu0.item():.4g}")
+
+    def freeze_parameters(self, params: List[str]):
+        """
+        Helper to freeze specific physical parameters for inversion.
+        Args:
+            params: List of parameter names to freeze (e.g. ['a', 'Dc']).
+                    Use public property names ('a', 'b', 'Dc', 'mu0').
+                    
+        WARNING: Call this BEFORE creating your optimizer. Optimizers typically
+        store references to parameters. Freezing afterwards implies the optimizer
+        might still track the param but gradients will be None or zero, which works,
+        but it's cleaner to freeze before.
+        """
+        param_map = {
+            'a': self._a,
+            'b': self._b,
+            'Dc': self._Dc,
+            'mu0': self.mu0
+        }
+        
+        for name in params:
+            if name not in param_map:
+                raise ValueError(f"Unknown parameter: {name}. Valid: {list(param_map.keys())}")
+            param_map[name].requires_grad = False
+
+# Backwards compatibility / Alias
+RateStateLayer = FrictionLayer

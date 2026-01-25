@@ -9,6 +9,7 @@ This library implements the Rate-and-State friction laws (Dieterich, 1979; Ruina
 *   **Differentiable:** Gradients flow through the ODE solver to physical parameters (`a`, `b`, `Dc`).
 *   **Stable:** Uses RK4 integration to handle stiffness in the state evolution equation.
 *   **Robust:** Implements **Softplus Parameterization** for physical constants ($a, b, D_c$) to guarantee positivity and prevent divergence during training.
+*   **Optimized:** Uses zero-copy pre-allocation for high-performance sequence simulation.
 
 ## Installation
 
@@ -18,19 +19,36 @@ pip install -e .
 
 ## Usage
 
+### Single Step
 ```python
 import torch
-from torch_friction import RateStateLayer
+from torch_friction import FrictionLayer
 
-# Initialize the layer
-layer = RateStateLayer(mu0=0.6, a=0.015, b=0.02, Dc=0.01)
+# Initialize the layer (law='aging' or 'slip')
+layer = FrictionLayer(
+    mu0=0.6, a=0.015, b=0.02, Dc=0.01, 
+    law='slip', 
+    seed=42
+)
 
 # Simulating a single step
 velocity = torch.tensor([1e-6]) # m/s
-state = torch.tensor([0.1])     # current state 'theta'
-dt = 0.1                        # time step
+state = torch.tensor([0.1])     # State variable 'theta' (seconds)
+dt = 0.1                        # time step (seconds)
 
 friction, next_state = layer(velocity, state, dt)
+```
+
+### High-Performance Trajectory
+For simulating long time-series, use `forward_trajectory`:
+
+```python
+# Batch=1, Time=1000
+velocity_sequence = torch.ones((1, 1000)) * 1e-6 
+dt = 0.01
+
+# frictions: [1, 1000], states: [1, 1000]
+frictions, states = layer.forward_trajectory(velocity_sequence, dt)
 ```
 
 ## Simulating Earthquakes
@@ -51,12 +69,36 @@ Can an AI learn friction parameters from noisy data? Yes. See the example in `ex
 python examples/inverse_problem_demo.py
 ```
 
-This script generates synthetic data with hidden parameters and trains a `RateStateLayer` to discover them from scratch.
+This script generates synthetic data with hidden parameters and trains a `FrictionLayer` to discover them from scratch.
+
+### Advanced Usage: Freezing Parameters
+
+When solving inverse problems, you may want to freeze some parameters while learning others. Use `freeze_parameters()`:
+
+```python
+layer = FrictionLayer(a=0.015, b=0.02, Dc=0.01)
+
+# Freeze 'a' and 'Dc', only learn 'b' and 'mu0'
+layer.freeze_parameters(['a', 'Dc'])
+
+# IMPORTANT: Call freeze_parameters BEFORE creating optimizer
+optimizer = torch.optim.Adam(layer.parameters(), lr=0.001)
+
+# Now only 'b' and 'mu0' will be updated during training
+```
+
+Valid parameter names: `'a'`, `'b'`, `'Dc'`, `'mu0'`.
 
 ## Development
 
-Run tests:
+Run all tests:
 ```bash
-python -m unittest tests/test_core.py
+python -m unittest discover tests
 ```
 
+Or run specific test files:
+```bash
+python -m unittest tests/test_core.py
+python -m unittest tests/test_verification.py
+python -m unittest tests/test_edge_cases.py
+```

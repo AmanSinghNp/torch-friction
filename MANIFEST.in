@@ -1,0 +1,4 @@
+include README.md
+include LICENSE
+include torch_friction/py.typed
+recursive-include torch_friction *.py

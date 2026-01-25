@@ -1,7 +1,7 @@
 import torch
 import torch.optim as optim
 import matplotlib.pyplot as plt
-from torch_friction import RateStateLayer
+from torch_friction import FrictionLayer
 import os
 
 # --- Reproducibility Fix ---
@@ -12,7 +12,7 @@ torch.manual_seed(42)
 true_a = 0.015
 true_b = 0.020
 true_Dc = 0.010
-teacher_layer = RateStateLayer(a=true_a, b=true_b, Dc=true_Dc)
+teacher_layer = FrictionLayer(a=true_a, b=true_b, Dc=true_Dc)
 
 # Generate Synthetic Data (Velocity Step)
 steps = 1000
@@ -33,7 +33,7 @@ target_friction = torch.stack(target_friction)
 
 # 2. THE STUDENT (The AI Model)
 # We initialize it with WRONG guesses.
-student_layer = RateStateLayer(a=0.010, b=0.010, Dc=0.020) # Totally wrong
+student_layer = FrictionLayer(a=0.010, b=0.010, Dc=0.020) # Totally wrong
 optimizer = optim.Adam(student_layer.parameters(), lr=0.001)
 
 print(f"Start: a={student_layer.a.item():.4f}, b={student_layer.b.item():.4f}")
@@ -42,19 +42,16 @@ print(f"Start: a={student_layer.a.item():.4f}, b={student_layer.b.item():.4f}")
 loss_history = []
 epochs = 150
 
+# Prepare velocity sequence as batch-first tensor [1, steps]
+velocities_batch = velocities.unsqueeze(0)  # [1, steps]
+
 for epoch in range(epochs):
     optimizer.zero_grad()
     
-    # Forward Pass: The Student tries to predict friction
-    # We must run the FULL sequence to calculate loss
-    predictions = []
-    state = student_layer.Dc / velocities[0]
-    
-    for t in range(steps):
-        f, state = student_layer(velocities[t], state, dt)
-        predictions.append(f)
-    
-    predictions = torch.stack(predictions)
+    # Forward Pass: The Student tries to predict friction using optimized trajectory method
+    # This is more efficient than single-step loops
+    predictions, _ = student_layer.forward_trajectory(velocities_batch, dt)
+    predictions = predictions.squeeze(0)  # [steps] - remove batch dimension
     
     # Calculate Loss (MSE)
     loss = (predictions - target_friction).pow(2).mean()
