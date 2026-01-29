@@ -14,7 +14,10 @@ This library implements the Rate-and-State friction laws (Dieterich, 1979; Ruina
 ## Installation
 
 ```bash
-pip install -e .
+pip install torch-friction
+
+# for development (editable install):
+# pip install -e .
 ```
 
 ## Usage
