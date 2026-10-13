@@ -72,7 +72,7 @@ Can an AI learn friction parameters from noisy data? Yes. See the example in `ex
 python examples/inverse_problem_demo.py
 ```
 
-This script generates synthetic data with hidden parameters and trains a `FrictionLayer` to discover them from scratch.
+This script generates synthetic data with hidden parameters and trains a `FrictionLayer` to fit it from a wrong starting point. In the default run (seed 42), `a` is recovered to about 0.0147 (true 0.015), while `b` and `Dc` stay off (about 0.0078 and 0.0256 against 0.02 and 0.01). A single velocity step does not pin down `b` and `Dc` on its own, so treat them as weakly constrained.
 
 ### Advanced Usage: Freezing Parameters
 
