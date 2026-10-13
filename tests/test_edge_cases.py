@@ -227,10 +227,11 @@ class TestEdgeCases(unittest.TestCase):
         self.assertAlmostEqual(layer.Dc.item(), 800.0, places=6)
 
     def test_non_positive_parameters_raise_error(self):
-        """Test that zero, negative, or NaN physical parameters are rejected."""
+        """Test that zero, negative, NaN, or infinite physical parameters are rejected."""
         invalid_inputs = [
             {'a': 0.0}, {'a': -0.01}, {'b': 0.0},
             {'Dc': -0.01}, {'Dc': float('nan')},
+            {'a': float('inf')}, {'b': float('inf')}, {'Dc': float('inf')},
         ]
         for kwargs in invalid_inputs:
             with self.subTest(kwargs=kwargs):

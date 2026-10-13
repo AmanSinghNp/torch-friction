@@ -25,9 +25,9 @@ class FrictionLayer(nn.Module):
     ):
         super().__init__()
 
-        # Physical constants must be strictly positive (the softplus inverse needs x > 0)
+        # Physical constants must be finite and strictly positive (the softplus inverse needs x > 0)
         for name, value in (('a', a), ('b', b), ('Dc', Dc)):
-            if not value > 0:
+            if not (math.isfinite(value) and value > 0):
                 raise ValueError(f"Parameter {name} must be positive, got {value}")
 
         # ---------------------------------------------------------------------
