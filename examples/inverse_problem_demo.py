@@ -34,7 +34,7 @@ target_friction = torch.stack(target_friction)
 # 2. THE STUDENT (The AI Model)
 # We initialize it with WRONG guesses.
 student_layer = FrictionLayer(a=0.010, b=0.010, Dc=0.020) # Totally wrong
-optimizer = optim.Adam(student_layer.parameters(), lr=0.001)
+optimizer = optim.Adam(student_layer.parameters(), lr=0.05)
 
 print(f"Start: a={student_layer.a.item():.4f}, b={student_layer.b.item():.4f}")
 
