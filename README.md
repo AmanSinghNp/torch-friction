@@ -56,13 +56,13 @@ frictions, states = layer.forward_trajectory(velocity_sequence, dt)
 
 ## Simulating Earthquakes
 
-To see the classic "Velocity Step" response (spike and decay), run the core verification test:
+To check the instantaneous direct effect of a velocity step, run the core verification test:
 
 ```bash
 python tests/test_core.py
 ```
 
-This will verify the instantaneous direct effect and long-term steady state decay against analytical solutions.
+The test applies a tenfold velocity step and checks that the jump in friction matches the analytical direct effect `a * ln(V2 / V1)`.
 
 ## Learning Friction (The Inverse Problem)
 
@@ -79,6 +79,9 @@ This script generates synthetic data with hidden parameters and trains a `Fricti
 When solving inverse problems, you may want to freeze some parameters while learning others. Use `freeze_parameters()`:
 
 ```python
+import torch
+from torch_friction import FrictionLayer
+
 layer = FrictionLayer(a=0.015, b=0.02, Dc=0.01)
 
 # Freeze 'a' and 'Dc', only learn 'b' and 'mu0'
@@ -97,6 +100,11 @@ Valid parameter names: `'a'`, `'b'`, `'Dc'`, `'mu0'`.
 Run all tests:
 ```bash
 python -m unittest discover tests
+```
+
+Or with pytest (used by CI):
+```bash
+python -m pytest tests
 ```
 
 Or run specific test files:
