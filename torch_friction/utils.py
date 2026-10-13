@@ -18,4 +18,7 @@ def soft_clamp(x: torch.Tensor, min_val: float = 1e-12, softness: float = 1e12) 
 
 def robust_inv_softplus(x):
     """Helper to safely initialize softplus parameters"""
+    # expm1 overflows for large x, where softplus(y) is numerically equal to y
+    if x > 20.0:
+        return x + math.log(-math.expm1(-x))
     return math.log(math.expm1(x))

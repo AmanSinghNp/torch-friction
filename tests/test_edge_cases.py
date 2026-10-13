@@ -194,5 +194,25 @@ class TestEdgeCases(unittest.TestCase):
         self.assertTrue(torch.all(torch.isfinite(frictions)))
         self.assertTrue(torch.all(torch.isfinite(states)))
 
+    def test_large_parameter_init_no_overflow(self):
+        """Test that large initial parameter values do not overflow the softplus inverse."""
+        layer = FrictionLayer(a=1000.0, b=500.0, Dc=800.0)
+
+        self.assertTrue(torch.isfinite(layer._a).all())
+        self.assertAlmostEqual(layer.a.item(), 1000.0, places=6)
+        self.assertAlmostEqual(layer.b.item(), 500.0, places=6)
+        self.assertAlmostEqual(layer.Dc.item(), 800.0, places=6)
+
+    def test_non_positive_parameters_raise_error(self):
+        """Test that zero, negative, or NaN physical parameters are rejected."""
+        invalid_inputs = [
+            {'a': 0.0}, {'a': -0.01}, {'b': 0.0},
+            {'Dc': -0.01}, {'Dc': float('nan')},
+        ]
+        for kwargs in invalid_inputs:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(ValueError, "must be positive"):
+                    FrictionLayer(**kwargs)
+
 if __name__ == '__main__':
     unittest.main()

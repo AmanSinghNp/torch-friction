@@ -24,7 +24,12 @@ class FrictionLayer(nn.Module):
         seed: Optional[int] = None
     ):
         super().__init__()
-        
+
+        # Physical constants must be strictly positive (the softplus inverse needs x > 0)
+        for name, value in (('a', a), ('b', b), ('Dc', Dc)):
+            if not value > 0:
+                raise ValueError(f"Parameter {name} must be positive, got {value}")
+
         # ---------------------------------------------------------------------
         # Phase 1.1: Enforce Double Precision
         # ---------------------------------------------------------------------
