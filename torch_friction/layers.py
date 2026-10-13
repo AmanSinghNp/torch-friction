@@ -144,10 +144,9 @@ class FrictionLayer(nn.Module):
             v_max = velocity.max()
             critical_time = Dc_val / (v_max + 1e-9)
             critical_dt = critical_time * 0.5
-            dt_val = torch.tensor(dt, dtype=self.mu0.dtype) # Ensure dt is a tensor for comparison
             if dt_val > critical_dt:
                 warnings.warn(
-                    f"RK4 Instability Risk: dt={dt_val.item()} > {critical_dt.item()}",
+                    f"RK4 Instability Risk: dt={dt_val} > {critical_dt.item()}",
                     stacklevel=2
                 )
 
