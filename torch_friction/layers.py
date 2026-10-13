@@ -247,7 +247,11 @@ class FrictionLayer(nn.Module):
         velocity_sequence = velocity_sequence.to(dtype=target_dtype, device=target_device)
         if initial_state is not None:
             initial_state = initial_state.to(dtype=target_dtype, device=target_device)
-            
+
+        # Same guard as forward(): negative V has no physical meaning in the log terms
+        if (velocity_sequence < 0).any():
+            raise ValueError("Physics violation: Negative velocity detected.")
+
         # Forensic Polish: Handle 1D input
         is_1d_input = velocity_sequence.ndim == 1
         if is_1d_input:

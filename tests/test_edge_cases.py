@@ -237,5 +237,13 @@ class TestEdgeCases(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "must be positive"):
                     FrictionLayer(**kwargs)
 
+    def test_forward_trajectory_rejects_negative_velocity(self):
+        """Test that forward_trajectory rejects negative velocity like forward does."""
+        layer = FrictionLayer(law='aging')
+        velocity_sequence = torch.tensor([[1e-6, -1e-6, 1e-6]], dtype=torch.float64)
+
+        with self.assertRaisesRegex(ValueError, "Negative velocity"):
+            layer.forward_trajectory(velocity_sequence, 0.1)
+
 if __name__ == '__main__':
     unittest.main()
