@@ -27,7 +27,7 @@ with torch.no_grad():
     for t in range(steps):
         f, state = teacher_layer(velocities[t], state, dt)
         # Add some noise to make it realistic
-        noise = torch.randn(1) * 0.0001
+        noise = torch.randn(()) * 0.0001  # scalar, to match the scalar friction f
         target_friction.append(f + noise)
 target_friction = torch.stack(target_friction)
 
