@@ -24,7 +24,12 @@ class FrictionLayer(nn.Module):
         seed: Optional[int] = None
     ):
         super().__init__()
-        
+
+        # Physical constants must be finite and strictly positive (the softplus inverse needs x > 0)
+        for name, value in (('a', a), ('b', b), ('Dc', Dc)):
+            if not (math.isfinite(value) and value > 0):
+                raise ValueError(f"Parameter {name} must be positive, got {value}")
+
         # ---------------------------------------------------------------------
         # Phase 1.1: Enforce Double Precision
         # ---------------------------------------------------------------------
@@ -139,10 +144,9 @@ class FrictionLayer(nn.Module):
             v_max = velocity.max()
             critical_time = Dc_val / (v_max + 1e-9)
             critical_dt = critical_time * 0.5
-            dt_val = torch.tensor(dt, dtype=self.mu0.dtype) # Ensure dt is a tensor for comparison
             if dt_val > critical_dt:
                 warnings.warn(
-                    f"RK4 Instability Risk: dt={dt_val.item()} > {critical_dt.item()}",
+                    f"RK4 Instability Risk: dt={dt_val} > {critical_dt.item()}",
                     stacklevel=2
                 )
 
@@ -243,7 +247,11 @@ class FrictionLayer(nn.Module):
         velocity_sequence = velocity_sequence.to(dtype=target_dtype, device=target_device)
         if initial_state is not None:
             initial_state = initial_state.to(dtype=target_dtype, device=target_device)
-            
+
+        # Same guard as forward(): negative V has no physical meaning in the log terms
+        if (velocity_sequence < 0).any():
+            raise ValueError("Physics violation: Negative velocity detected.")
+
         # Forensic Polish: Handle 1D input
         is_1d_input = velocity_sequence.ndim == 1
         if is_1d_input:

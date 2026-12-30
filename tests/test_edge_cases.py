@@ -1,5 +1,6 @@
 import torch
 import unittest
+import warnings
 import numpy as np
 from torch_friction import FrictionLayer, RateStateLayer
 
@@ -193,6 +194,57 @@ class TestEdgeCases(unittest.TestCase):
         self.assertEqual(states.shape, (batch_size, time_steps))
         self.assertTrue(torch.all(torch.isfinite(frictions)))
         self.assertTrue(torch.all(torch.isfinite(states)))
+
+    def test_tensor_dt_matches_float_dt(self):
+        """Test that a tensor dt gives the same result as a float dt, without copy warnings."""
+        layer = FrictionLayer(law='aging')
+        velocity = torch.tensor([1e-6])
+        state = torch.tensor([0.1])
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            friction_t, state_t = layer(velocity, state, torch.tensor(0.1))
+        copy_warnings = [w for w in caught if "copy construct" in str(w.message)]
+        self.assertEqual(copy_warnings, [])
+
+        friction_f, state_f = layer(velocity, state, 0.1)
+        torch.testing.assert_close(friction_t, friction_f)
+        torch.testing.assert_close(state_t, state_f)
+
+    def test_tensor_dt_still_warns_on_instability(self):
+        """Test that the RK4 stability warning still fires when dt is a tensor."""
+        layer = FrictionLayer(law='aging')
+        with self.assertWarnsRegex(UserWarning, "RK4 Instability Risk"):
+            layer(torch.tensor([1.0]), torch.tensor([0.1]), torch.tensor(0.1))
+
+    def test_large_parameter_init_no_overflow(self):
+        """Test that large initial parameter values do not overflow the softplus inverse."""
+        layer = FrictionLayer(a=1000.0, b=500.0, Dc=800.0)
+
+        self.assertTrue(torch.isfinite(layer._a).all())
+        self.assertAlmostEqual(layer.a.item(), 1000.0, places=6)
+        self.assertAlmostEqual(layer.b.item(), 500.0, places=6)
+        self.assertAlmostEqual(layer.Dc.item(), 800.0, places=6)
+
+    def test_non_positive_parameters_raise_error(self):
+        """Test that zero, negative, NaN, or infinite physical parameters are rejected."""
+        invalid_inputs = [
+            {'a': 0.0}, {'a': -0.01}, {'b': 0.0},
+            {'Dc': -0.01}, {'Dc': float('nan')},
+            {'a': float('inf')}, {'b': float('inf')}, {'Dc': float('inf')},
+        ]
+        for kwargs in invalid_inputs:
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaisesRegex(ValueError, "must be positive"):
+                    FrictionLayer(**kwargs)
+
+    def test_forward_trajectory_rejects_negative_velocity(self):
+        """Test that forward_trajectory rejects negative velocity like forward does."""
+        layer = FrictionLayer(law='aging')
+        velocity_sequence = torch.tensor([[1e-6, -1e-6, 1e-6]], dtype=torch.float64)
+
+        with self.assertRaisesRegex(ValueError, "Negative velocity"):
+            layer.forward_trajectory(velocity_sequence, 0.1)
 
 if __name__ == '__main__':
     unittest.main()
