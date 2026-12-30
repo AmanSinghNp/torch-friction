@@ -1,84 +1,78 @@
+"""Recover rate-and-state friction parameters from a noisy velocity-step experiment."""
 import torch
-import torch.optim as optim
-import matplotlib.pyplot as plt
+
 from torch_friction import FrictionLayer
-import os
 
-# --- Reproducibility Fix ---
-torch.manual_seed(42)
+NOISE = 1e-4
+TRUE = {"a": 0.015, "b": 0.020, "Dc": 0.010}  # Dc in metres
+START = {"a": 0.010, "b": 0.010, "Dc": 0.020}
 
-# 1. THE TEACHER (True Physics)
-# We hide the true parameters here. The AI must find them.
-true_a = 0.015
-true_b = 0.020
-true_Dc = 0.010
-teacher_layer = FrictionLayer(a=true_a, b=true_b, Dc=true_Dc)
 
-# Generate Synthetic Data (Velocity Step)
-steps = 1000
-dt = 0.1
-velocities = torch.ones(steps) * 1e-6
-velocities[200:] = 1e-5 # The jump
+def velocity_step(dt=50.0, before=20, after=140):
+    """Slide at 1 micron/s, then at 10 microns/s, in m/s.
 
-# Run the Teacher to get the "Target" data
-target_friction = []
-state = teacher_layer.Dc / velocities[0] # Steady state init
-with torch.no_grad():
-    for t in range(steps):
-        f, state = teacher_layer(velocities[t], state, dt)
-        # Add some noise to make it realistic
-        noise = torch.randn(()) * 0.0001  # scalar, to match the scalar friction f
-        target_friction.append(f + noise)
-target_friction = torch.stack(target_friction)
+    b and Dc only show up while friction evolves to its new level, which takes several Dc of
+    slip. This experiment slips 70 mm after the step, or 7 Dc.
+    """
+    return torch.cat([torch.full((before,), 1e-6), torch.full((after,), 1e-5)]).unsqueeze(0), dt
 
-# 2. THE STUDENT (The AI Model)
-# We initialize it with WRONG guesses.
-student_layer = FrictionLayer(a=0.010, b=0.010, Dc=0.020) # Totally wrong
-optimizer = optim.Adam(student_layer.parameters(), lr=0.05)
 
-print(f"Start: a={student_layer.a.item():.4f}, b={student_layer.b.item():.4f}")
+def simulate(layer, velocities, dt):
+    """Friction for an experiment that starts at steady state."""
+    return layer.forward_trajectory(velocities, dt)[0]
 
-# 3. THE TRAINING LOOP
-loss_history = []
-epochs = 150
 
-# Prepare velocity sequence as batch-first tensor [1, steps]
-velocities_batch = velocities.unsqueeze(0)  # [1, steps]
+def fit(observed, velocities, dt, iterations=8, verbose=True):
+    """Fit a, b and Dc by gradient-based optimization through the friction law."""
+    layer = FrictionLayer(**START)
+    # L-BFGS suits a handful of parameters that trade off against each other
+    optimizer = torch.optim.LBFGS(layer.parameters(), lr=1.0, max_iter=5, line_search_fn="strong_wolfe")
 
-for epoch in range(epochs):
-    optimizer.zero_grad()
-    
-    # Forward Pass: The Student tries to predict friction using optimized trajectory method
-    # This is more efficient than single-step loops
-    predictions, _ = student_layer.forward_trajectory(velocities_batch, dt)
-    predictions = predictions.squeeze(0)  # [steps] - remove batch dimension
-    
-    # Calculate Loss (MSE)
-    loss = (predictions - target_friction).pow(2).mean()
-    
-    # Backward Pass (The Magic of Differentiable Physics)
-    loss.backward()
-    optimizer.step()
-    
-    loss_history.append(loss.item())
-    
-    if epoch % 10 == 0:
-        print(f"Epoch {epoch}: Loss {loss.item():.8f} | "
-              f"a_est={student_layer.a.item():.4f} (True {true_a})")
+    def closure():
+        optimizer.zero_grad()
+        # In units of the noise, so that a perfect fit has a loss near 1
+        loss = ((simulate(layer, velocities, dt) - observed) / NOISE).pow(2).mean()
+        loss.backward()
+        return loss
 
-# 4. RESULTS
-print("--- Final Discovery ---")
-print(f"True Parameters: a={true_a}, b={true_b}, Dc={true_Dc}")
-print(f"AI Discovered:   a={student_layer.a.item():.4f}, b={student_layer.b.item():.4f}, Dc={student_layer.Dc.item():.4f}")
+    for i in range(iterations):
+        loss = optimizer.step(closure)
+        if verbose:
+            print(f"Iteration {i:2d}: loss {loss.item():10.2f}")
+    return layer
 
-# Plot
-plt.figure(figsize=(10,4))
-plt.plot(target_friction.detach(), label='Noisy Data (Teacher)', alpha=0.5)
-plt.plot(predictions.detach(), label='AI Prediction (Student)', color='red', linestyle='--')
-plt.title("Inverse Problem: AI Learning Friction Laws from Data")
-plt.legend()
 
-# Save the plot instead of showing it
-output_path = os.path.join(os.getcwd(), 'inverse_problem_result.png')
-plt.savefig(output_path)
-print(f"Plot saved to {output_path}")
+def main():
+    torch.manual_seed(42)
+    velocities, dt = velocity_step()
+    with torch.no_grad():
+        clean = simulate(FrictionLayer(**TRUE), velocities, dt)
+        observed = clean + NOISE * torch.randn_like(clean)
+
+    layer = fit(observed, velocities, dt)
+    print(f"{'':4}{'start':>8}{'found':>8}{'true':>8}")
+    for name, true in TRUE.items():
+        print(f"{name:4}{START[name]:8.4f}{getattr(layer, name).item():8.4f}{true:8.4f}")
+
+    try:
+        import matplotlib.pyplot as plt
+    except ImportError:
+        print("Install matplotlib to save a plot of the fit.")
+        return
+    time = torch.arange(velocities.shape[1]) * dt / 60
+    with torch.no_grad():
+        fitted = simulate(layer, velocities, dt)[0]
+        start = simulate(FrictionLayer(**START), velocities, dt)[0]
+    plt.figure(figsize=(8, 4))
+    plt.plot(time, observed[0], ".", ms=3, color="#898781", label="Noisy data")
+    plt.plot(time, start, "--", color="#eb6834", label="Starting guess")
+    plt.plot(time, fitted, color="#2a78d6", lw=2, label="Fit")
+    plt.xlabel("Time (minutes)")
+    plt.ylabel("Friction coefficient")
+    plt.legend(frameon=False)
+    plt.savefig("inverse_problem_result.png", dpi=150, bbox_inches="tight")
+    print("Plot saved to inverse_problem_result.png")
+
+
+if __name__ == "__main__":
+    main()

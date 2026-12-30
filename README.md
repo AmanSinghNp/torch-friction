@@ -72,7 +72,16 @@ Can an AI learn friction parameters from noisy data? Yes. See the example in `ex
 python examples/inverse_problem_demo.py
 ```
 
-This script generates synthetic data with hidden parameters and trains a `FrictionLayer` to fit it from a wrong starting point. In the default run (seed 42), `a` is recovered to about 0.0147 (true 0.015), while `b` and `Dc` stay off (about 0.0078 and 0.0256 against 0.02 and 0.01). A single velocity step does not pin down `b` and `Dc` on its own, so treat them as weakly constrained.
+The script simulates a noisy laboratory experiment, starts from wrong values, and fits the friction law to the data:
+
+```text
+       start   found    true
+a     0.0100  0.0150  0.0150
+b     0.0100  0.0200  0.0200
+Dc    0.0200  0.0100  0.0100
+```
+
+The experiment has to slide far enough. `b` and `Dc` only show up while friction evolves to its new level, which takes several `Dc` of slip. With less than one `Dc` of slip after the velocity step, only `a` can be recovered.
 
 ### Advanced Usage: Freezing Parameters
 
@@ -94,6 +103,15 @@ optimizer = torch.optim.Adam(layer.parameters(), lr=0.001)
 ```
 
 Valid parameter names: `'a'`, `'b'`, `'Dc'`, `'mu0'`.
+
+## Works with
+
+| Tool | What it does |
+| :-- | :-- |
+| [fast-trigger](https://github.com/AmanSinghNp/fast-trigger) | Finds possible arrivals in recordings |
+| [Breccia](https://github.com/AmanSinghNp/breccia) | Turns recordings or arrivals into located earthquakes. Uses fast-trigger |
+| [Basalt](https://github.com/AmanSinghNp/Basalt) | Removes noise from dense array recordings |
+| [seismic-linter](https://github.com/AmanSinghNp/seismic-linter) | Finds future data leaking into earthquake forecasting code |
 
 ## Development
 
