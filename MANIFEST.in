@@ -1,5 +1,6 @@
 include README.md
 include LICENSE
+include CHANGELOG.md
 include torch_friction/py.typed
 recursive-include torch_friction *.py
 recursive-include examples *.py

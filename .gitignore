@@ -61,5 +61,5 @@ desktop.ini
 *.log
 *.bak
 
-# Plots and local tests (Optional, keep if you want them in repo)
-# *.png 
+# Written by examples/inverse_problem_demo.py
+inverse_problem_result.png
