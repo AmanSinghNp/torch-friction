@@ -1,8 +1,7 @@
 import torch
 import unittest
 import warnings
-import numpy as np
-from torch_friction import FrictionLayer, RateStateLayer
+from torch_friction import FrictionLayer
 
 class TestEdgeCases(unittest.TestCase):
     def setUp(self):

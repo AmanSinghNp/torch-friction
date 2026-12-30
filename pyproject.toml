@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Differentiable Rate-and-State Friction layers for PyTorch"
 readme = "README.md"
 authors = [
-    {name = "Aman", email = "maintainers@torch-friction.org"},
+    {name = "Aman Singh"},
 ]
 license = "MIT"
 license-files = ["LICENSE"]
@@ -18,6 +18,7 @@ classifiers = [
     "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Topic :: Scientific/Engineering :: Physics",
 ]
 dependencies = [
@@ -29,6 +30,7 @@ requires-python = ">=3.9"
 Homepage = "https://github.com/AmanSinghNp/torch-friction"
 Repository = "https://github.com/AmanSinghNp/torch-friction"
 Issues = "https://github.com/AmanSinghNp/torch-friction/issues"
+Changelog = "https://github.com/AmanSinghNp/torch-friction/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 examples = [

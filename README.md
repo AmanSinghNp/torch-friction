@@ -9,7 +9,7 @@ This library implements the Rate-and-State friction laws (Dieterich, 1979; Ruina
 *   **Differentiable:** Gradients flow through the ODE solver to physical parameters (`a`, `b`, `Dc`).
 *   **Stable:** Uses RK4 integration to handle stiffness in the state evolution equation.
 *   **Robust:** Implements **Softplus Parameterization** for physical constants ($a, b, D_c$) to guarantee positivity and prevent divergence during training.
-*   **Optimized:** Uses zero-copy pre-allocation for high-performance sequence simulation.
+*   **Sequences:** `forward_trajectory` simulates a whole velocity history in one call.
 
 ## Installation
 
@@ -30,8 +30,7 @@ from torch_friction import FrictionLayer
 # Initialize the layer (law='aging' or 'slip')
 layer = FrictionLayer(
     mu0=0.6, a=0.015, b=0.02, Dc=0.01, 
-    law='slip', 
-    seed=42
+    law='slip'
 )
 
 # Simulating a single step
@@ -42,7 +41,7 @@ dt = 0.1                        # time step (seconds)
 friction, next_state = layer(velocity, state, dt)
 ```
 
-### High-Performance Trajectory
+### Trajectory
 For simulating long time-series, use `forward_trajectory`:
 
 ```python
@@ -130,13 +129,17 @@ Or run specific test files:
 python -m unittest tests/test_edge_cases.py
 ```
 
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 ## Citation
 
 If you use this library in your research, please cite:
 
 ```bibtex
 @software{torch_friction_2026,
-  author       = {Aman},
+  author       = {Singh, Aman},
   title        = {AmanSinghNp/torch-friction: v0.1.0 - Initial Release of torch-friction},
   year         = {2026},
   publisher    = {Zenodo},
@@ -146,4 +149,4 @@ If you use this library in your research, please cite:
 }
 ```
 
-Aman. (2026). AmanSinghNp/torch-friction: v0.1.0 - Initial Release of torch-friction (v0.1.0). Zenodo. https://doi.org/10.5281/zenodo.18366445
+Singh, A. (2026). AmanSinghNp/torch-friction: v0.1.0 - Initial Release of torch-friction (v0.1.0). Zenodo. https://doi.org/10.5281/zenodo.18366445

@@ -1,7 +1,7 @@
 import torch
 import unittest
 import numpy as np
-from torch_friction import FrictionLayer, DieterichLaw
+from torch_friction import FrictionLayer
 
 class TestVerification(unittest.TestCase):
     def setUp(self):
