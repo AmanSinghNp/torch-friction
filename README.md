@@ -2,14 +2,15 @@
 
 **Differentiable Rate-and-State Friction layers for PyTorch.**
 
-This library implements the Rate-and-State friction laws (Dieterich, 1979; Ruina, 1983) using a **Runge-Kutta 4 (RK4)** solver for numerical stability. It is designed for geophysics research where you need to embed physical laws into learnable neural networks.
+This library implements the Rate-and-State friction laws (Dieterich, 1979; Ruina, 1983) as PyTorch layers, and simulates the repeating earthquakes they produce. It is designed for geophysics research where you need to embed physical laws into learnable neural networks.
 
 ## Features
 
-*   **Differentiable:** Gradients flow through the ODE solver to physical parameters (`a`, `b`, `Dc`).
-*   **Stable:** Uses RK4 integration to handle stiffness in the state evolution equation.
+*   **Differentiable:** Gradients flow through every time step to the physical parameters (`a`, `b`, `Dc`).
+*   **Stable:** Each step uses the exact solution of the state evolution equation, so any time step is stable.
 *   **Robust:** Implements **Softplus Parameterization** for physical constants ($a, b, D_c$) to guarantee positivity and prevent divergence during training.
 *   **Sequences:** `forward_trajectory` simulates a whole velocity history in one call.
+*   **Earthquakes:** `SpringSlider` simulates how a fault sticks for decades and then slips in seconds.
 
 ## Installation
 
@@ -55,13 +56,34 @@ frictions, states = layer.forward_trajectory(velocity_sequence, dt)
 
 ## Simulating Earthquakes
 
-To check the instantaneous direct effect of a velocity step, run the core verification test:
+`SpringSlider` is the simplest model of a fault: a block pulled through a spring by a plate that moves a few centimetres per year. If the spring is soft enough and `b > a`, the block sticks for decades and then slips in seconds, again and again.
 
-```bash
-python tests/test_core.py
+![Stress builds up for about 30 years and drops by 6 MPa in each earthquake](https://raw.githubusercontent.com/AmanSinghNp/torch-friction/main/docs/earthquake_cycle.png)
+
+```python
+import torch
+from torch_friction import FrictionLayer, SpringSlider
+
+YEAR = 365.25 * 86400
+fault = FrictionLayer(a=0.010, b=0.015, Dc=0.01)
+model = SpringSlider(fault, stiffness=7.5e6, normal_stress=50e6, plate_velocity=1e-9)  # SI units
+
+with torch.no_grad():
+    result = model(150 * YEAR)
+
+for event in result.events():
+    print(f"year {event.start / YEAR:.1f}: {event.slip:.2f} m, {event.stress_drop / 1e6:.1f} MPa")
 ```
 
-The test applies a tenfold velocity step and checks that the jump in friction matches the analytical direct effect `a * ln(V2 / V1)`.
+`result` holds the time, slip, velocity, state, friction and stress at every solver step. Steps shrink from years to milliseconds during an earthquake. A spring stiffer than `model.critical_stiffness`, or `a > b`, gives steady creep instead.
+
+Leave out `torch.no_grad()` to get gradients with respect to `a`, `b`, `Dc` and `mu0`. Keep such runs to a few earthquakes: small changes in friction shift the date of every later one, so gradients grow with each event.
+
+To print the table and draw the figure:
+
+```bash
+python examples/earthquake_cycle.py --plot cycle.png
+```
 
 ## Learning Friction (The Inverse Problem)
 

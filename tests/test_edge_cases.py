@@ -210,12 +210,6 @@ class TestEdgeCases(unittest.TestCase):
         torch.testing.assert_close(friction_t, friction_f)
         torch.testing.assert_close(state_t, state_f)
 
-    def test_tensor_dt_still_warns_on_instability(self):
-        """Test that the RK4 stability warning still fires when dt is a tensor."""
-        layer = FrictionLayer(law='aging')
-        with self.assertWarnsRegex(UserWarning, "RK4 Instability Risk"):
-            layer(torch.tensor([1.0]), torch.tensor([0.1]), torch.tensor(0.1))
-
     def test_large_parameter_init_no_overflow(self):
         """Test that large initial parameter values do not overflow the softplus inverse."""
         layer = FrictionLayer(a=1000.0, b=500.0, Dc=800.0)
