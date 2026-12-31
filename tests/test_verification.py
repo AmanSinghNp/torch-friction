@@ -14,11 +14,8 @@ class TestVerification(unittest.TestCase):
         Assume solution: theta(t) = 0.1 + 0.05 * sin(t)
         Then d_theta/dt = 0.05 * cos(t)
         
-        So we need a source term S(t) added to the equation? 
-        Or force V(t) such that the equation holds?
-        1 - V * theta / Dc = 0.05 * cos(t)
-        => V * theta / Dc = 1 - 0.05 * cos(t)
-        => V(t) = (1 - 0.05 * cos(t)) * Dc / theta(t)
+        Choose V(t) so that this holds:
+        V(t) = (1 - 0.05 * cos(t)) * Dc / theta(t)
         
         If we drive the system with this V(t), and start with correct theta(0),
         the system should follow theta(t).
@@ -55,26 +52,8 @@ class TestVerification(unittest.TestCase):
             current_state = next_state
             
         max_error = np.max(errors)
-        # Using robust torch assertion
-        # Note: assert_close compares tensor equality. 
-        # We want to check if error is small. 
-        # We can test that next_state matches theta_analytic within tolerance.
-        # But we computed max_error. Let's keep it but maybe use a better check?
-        # User requested torch.testing.assert_close.
-        # Let's verify the LAST state matches analytically exactly.
-        
-        # Or better, just assert max_error is small, but using a robust check if feasible?
-        # "Use torch.testing.assert_close(..., rtol=..., atol=...) which provides better error messages"
-        # Since I'm checking max error scalar, assertLess is actually fine, 
-        # but to satisfy "Robustness", I'll compare the full trajectory 
-        # (re-calculating analytic on the fly or just checking the loop result if I saved it).
-        # Since I didn't save the full trajectory to a tensor in this test (just errors list), 
-        # I will stick to assertLess but update the comment or use `assert max_error < 1e-7` with better message.
-        # Actually, let's verify the final state vs expected with assert_close.
-        
         expected_final = theta_analytic[-1]
         actual_final = current_state.squeeze()
-        # atol=1e-6 (Relaxed for robustness across platforms/minor numerical drift)
         torch.testing.assert_close(actual_final, expected_final, atol=1e-6, rtol=0.0)
         
         # Also keep the max error check for the path

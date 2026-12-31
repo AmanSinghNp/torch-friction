@@ -23,18 +23,13 @@ class TestBadInput(unittest.TestCase):
             with self.subTest(V0=V0), self.assertRaises(ValueError):
                 FrictionLayer(V0=V0)
 
-    def test_both_entry_points_warn_about_a_long_time_step(self):
+    def test_a_long_time_step_is_fine(self):
         layer = FrictionLayer(Dc=0.01)
         velocity = torch.tensor([1e-3])  # slides Dc in 10 s
-        with self.assertWarnsRegex(UserWarning, "Instability"):
-            layer(velocity, torch.tensor([10.0]), 6.0)
-        with self.assertWarnsRegex(UserWarning, "Instability"):
-            layer.forward_trajectory(velocity, 6.0)
-
-    def test_no_warning_for_a_short_time_step(self):
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            FrictionLayer(Dc=0.01).forward_trajectory(torch.tensor([1e-3]), 1.0)
+            layer(velocity, torch.tensor([10.0]), 1000.0)
+            layer.forward_trajectory(velocity, 1000.0)
 
 
 if __name__ == "__main__":
